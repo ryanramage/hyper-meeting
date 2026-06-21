@@ -138,6 +138,11 @@ Throws if this peer is not writable.
 Store an audio chunk. `start` is the chunk's meeting-absolute start in ms; `data`
 is a Buffer/Uint8Array. Call once per contiguous chunk. Throws if not writable.
 
+Audio travels as raw binary through the oplog (compact-encoded, not base64) and
+lands in the view as a binary value. The view is a Hyperbee2, which keeps values
+larger than its inline size out of the tree node (pointer-referenced, like
+hyperblobs), so large chunks don't bloat the index.
+
 #### `const segments = await meeting.transcript()`
 
 The whole transcript, interleaved across tracks in global time order. On-disk
@@ -173,7 +178,8 @@ audio/<track>/<paddedStartMs>
 ```
 
 Timestamps are zero-padded so lexicographic order matches numeric order within a
-track. Track ids must not contain `/`.
+track. Track ids must not contain `/`. Transcript values are JSON; audio values
+are raw binary bytes.
 
 ## License
 

@@ -15,6 +15,7 @@
   "dependencies": {
     "autobee": "^1.0.9",
     "b4a": "^1.8.0",
+    "compact-encoding": "^2.19.2",
     "ready-resource": "^1.2.0"
   },
   "devDependencies": {

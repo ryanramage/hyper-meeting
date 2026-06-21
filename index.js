@@ -8,15 +8,7 @@ const {
   audioKey,
   prefixRange
 } = require('./lib/keys.js')
-
-// Op types appended to the oplog. The apply() handler is the only place the
-// shared view is mutated, so it must be deterministic across peers.
-const OP = {
-  TRANSCRIPT: 'transcript',
-  AUDIO: 'audio',
-  ADD_WRITER: 'addWriter',
-  REMOVE_WRITER: 'removeWriter'
-}
+const messages = require('./lib/messages.js')
 
 // A meeting container backed by an autobee. Each party (writer) contributes its
 // own transcript segments — and optionally its audio — and every peer converges
@@ -86,34 +78,32 @@ module.exports = class HyperMeeting extends ReadyResource {
     let batch = null
 
     for (const node of nodes) {
-      let op
-      try {
-        op = JSON.parse(b4a.toString(node.value))
-      } catch {
-        continue // ignore anything we can't decode
-      }
+      const op = messages.decode(node.value)
+      if (op === null) continue // ignore anything we can't decode
 
-      if (op.type === OP.ADD_WRITER || op.type === OP.REMOVE_WRITER) {
+      if (op.type === 'addWriter' || op.type === 'removeWriter') {
         if (batch) {
           await batch.flush()
           batch = null
         }
         const key = b4a.from(op.key, 'hex')
-        if (op.type === OP.ADD_WRITER) await host.addWriter(key)
+        if (op.type === 'addWriter') await host.addWriter(key)
         else await host.removeWriter(key)
         continue
       }
 
-      if (op.type === OP.TRANSCRIPT) {
+      if (op.type === 'transcript') {
         if (!batch) batch = view.write()
         const s = op.segment
         batch.tryPut(b4a.from(transcriptKey(s.track, s.start)), b4a.from(JSON.stringify(s)))
         continue
       }
 
-      if (op.type === OP.AUDIO) {
+      if (op.type === 'audio') {
         if (!batch) batch = view.write()
-        batch.tryPut(b4a.from(audioKey(op.track, op.start)), b4a.from(op.data, 'base64'))
+        // Store the raw audio bytes as the value — bee2 keeps large values out
+        // of the tree node (pointer-referenced), so no base64 inflation.
+        batch.tryPut(b4a.from(audioKey(op.track, op.start)), op.data)
         continue
       }
     }
@@ -128,13 +118,13 @@ module.exports = class HyperMeeting extends ReadyResource {
   async addWriter (key) {
     if (!this.opened) await this.ready()
     this._assertWritable()
-    await this.base.append(this._encode({ type: OP.ADD_WRITER, key: toHex(key) }))
+    await this.base.append(messages.encodeWriter('addWriter', toHex(key)))
   }
 
   async removeWriter (key) {
     if (!this.opened) await this.ready()
     this._assertWritable()
-    await this.base.append(this._encode({ type: OP.REMOVE_WRITER, key: toHex(key) }))
+    await this.base.append(messages.encodeWriter('removeWriter', toHex(key)))
   }
 
   // --- transcripts ---
@@ -149,7 +139,7 @@ module.exports = class HyperMeeting extends ReadyResource {
     const list = Array.isArray(segment) ? segment : [segment]
     const ops = list.map((s) => {
       assertSegment(s)
-      return this._encode({ type: OP.TRANSCRIPT, segment: s })
+      return messages.encodeTranscript(s)
     })
     await this.base.append(ops.length === 1 ? ops[0] : ops)
   }
@@ -166,8 +156,7 @@ module.exports = class HyperMeeting extends ReadyResource {
     assertTrack(track)
     if (!Number.isFinite(start)) throw new Error('audio chunk requires a numeric start (ms)')
     if (!data) throw new Error('audio chunk requires data')
-    const b64 = b4a.toString(b4a.from(data), 'base64')
-    await this.base.append(this._encode({ type: OP.AUDIO, track, start, data: b64 }))
+    await this.base.append(messages.encodeAudio(track, start, data))
   }
 
   // --- reads ---
@@ -222,10 +211,6 @@ module.exports = class HyperMeeting extends ReadyResource {
     if (!this.writable) {
       throw new Error('meeting is not writable for this peer (the host must addWriter it first)')
     }
-  }
-
-  _encode (op) {
-    return b4a.from(JSON.stringify(op))
   }
 }
 

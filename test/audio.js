@@ -49,3 +49,39 @@ test('addAudio validates its input', async function (t) {
   await t.exception(() => m.addAudio({ track: 'a', data: b4a.from([1]) }), /numeric start/)
   await t.exception(() => m.addAudio({ track: 'a', start: 0 }), /data/)
 })
+
+test('arbitrary binary bytes round-trip exactly (no base64/JSON corruption)', async function (t) {
+  const m = await create(t)
+
+  // Every byte value 0..255 — would break a naive utf8/JSON path.
+  const data = b4a.alloc(256)
+  for (let i = 0; i < 256; i++) data[i] = i
+
+  await m.addAudio({ track: 'alice', start: 0, data })
+  t.ok(await syncUntil([m], async () => (await m.audio('alice')).length === 1))
+
+  const [chunk] = await m.audio('alice')
+  t.is(chunk.data.length, 256)
+  t.is(b4a.toString(chunk.data, 'hex'), b4a.toString(data, 'hex'), 'bytes preserved exactly')
+})
+
+test('a large audio blob round-trips (exceeds bee2 inline size)', async function (t) {
+  const m = await create(t)
+
+  // 256 KB — well over bee2's inlineValueSize (1024), so it is stored as a
+  // pointer-referenced value rather than inlined in the tree node.
+  const big = b4a.alloc(256 * 1024)
+  for (let i = 0; i < big.length; i++) big[i] = (i * 31 + 7) & 0xff
+
+  await m.addAudio({ track: 'alice', start: 0, data: big })
+  t.ok(await syncUntil([m], async () => (await m.audio('alice')).length === 1))
+
+  const [chunk] = await m.audio('alice')
+  t.is(chunk.data.length, big.length, 'full length preserved')
+  t.is(b4a.toString(chunk.data.subarray(0, 64), 'hex'), b4a.toString(big.subarray(0, 64), 'hex'))
+  t.is(
+    b4a.toString(chunk.data.subarray(big.length - 64), 'hex'),
+    b4a.toString(big.subarray(big.length - 64), 'hex'),
+    'head and tail intact'
+  )
+})
