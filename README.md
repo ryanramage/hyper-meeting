@@ -143,6 +143,16 @@ lands in the view as a binary value. The view is a Hyperbee2, which keeps values
 larger than its inline size out of the tree node (pointer-referenced, like
 hyperblobs), so large chunks don't bloat the index.
 
+#### `await meeting.setMeta(patch)`
+
+Merge fields into the meeting-level metadata (e.g. `{ title, startedAt, duration }`).
+Stored one key per field, so independent fields from different writers don't
+clobber each other. Throws if not writable.
+
+#### `const info = await meeting.meta()`
+
+Read the meeting metadata as a plain object (`{}` if none set).
+
 #### `const segments = await meeting.transcript()`
 
 The whole transcript, interleaved across tracks in global time order. On-disk

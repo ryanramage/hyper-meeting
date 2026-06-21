@@ -6,6 +6,7 @@ const {
   SEP,
   transcriptKey,
   audioKey,
+  metaKey,
   prefixRange
 } = require('./lib/keys.js')
 const messages = require('./lib/messages.js')
@@ -106,6 +107,14 @@ module.exports = class HyperMeeting extends ReadyResource {
         batch.tryPut(b4a.from(audioKey(op.track, op.start)), op.data)
         continue
       }
+
+      if (op.type === 'meta') {
+        if (!batch) batch = view.write()
+        for (const [field, value] of Object.entries(op.patch)) {
+          batch.tryPut(b4a.from(metaKey(field)), b4a.from(JSON.stringify(value)))
+        }
+        continue
+      }
     }
 
     if (batch) await batch.flush()
@@ -157,6 +166,29 @@ module.exports = class HyperMeeting extends ReadyResource {
     if (!Number.isFinite(start)) throw new Error('audio chunk requires a numeric start (ms)')
     if (!data) throw new Error('audio chunk requires data')
     await this.base.append(messages.encodeAudio(track, start, data))
+  }
+
+  // --- meeting metadata (startedAt, duration, title, ...) ---
+
+  // Merge fields into the meeting-level metadata record (one key per field, so
+  // independent fields from different writers don't clobber each other).
+  async setMeta (patch) {
+    if (!this.opened) await this.ready()
+    this._assertWritable()
+    if (!patch || typeof patch !== 'object') throw new Error('meta patch must be an object')
+    await this.base.append(messages.encodeMeta(patch))
+  }
+
+  // Read the meeting metadata as a plain object.
+  async meta () {
+    if (!this.opened) await this.ready()
+    const prefix = NS.META + SEP
+    const out = {}
+    for await (const e of this.base.view.createReadStream(prefixRange(prefix))) {
+      const field = b4a.toString(e.key).slice(prefix.length)
+      out[field] = JSON.parse(b4a.toString(e.value))
+    }
+    return out
   }
 
   // --- reads ---

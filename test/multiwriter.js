@@ -1,4 +1,5 @@
 const test = require('brittle')
+const b4a = require('b4a')
 const { create, replicate, syncUntil } = require('./helpers')
 
 test('host admits a writer, both converge on the same ordered transcript', async function (t) {
@@ -38,6 +39,31 @@ test('host admits a writer, both converge on the same ordered transcript', async
 
   t.alike(onHost, want, 'host sees the globally ordered transcript')
   t.alike(onGuest, want, 'guest sees an identical transcript')
+})
+
+test('a guest\'s audio blob replicates to the host intact', async function (t) {
+  const host = await create(t)
+  const guest = await create(t, { key: host.key })
+
+  const done = replicate(host, guest)
+  t.teardown(done)
+
+  await host.addWriter(guest.localKey)
+  t.ok(await syncUntil([host, guest], async () => guest.writable), 'guest admitted')
+
+  // 64 KB of arbitrary bytes — exercises binary transport + bee2 large values.
+  const blob = b4a.alloc(64 * 1024)
+  for (let i = 0; i < blob.length; i++) blob[i] = (i * 17 + 3) & 0xff
+  await guest.addAudio({ track: 'bob', start: 0, data: blob })
+
+  t.ok(
+    await syncUntil([host, guest], async () => (await host.audio('bob')).length === 1),
+    'host received the guest audio chunk'
+  )
+
+  const [chunk] = await host.audio('bob')
+  t.is(chunk.data.length, blob.length)
+  t.is(b4a.toString(chunk.data, 'hex'), b4a.toString(blob, 'hex'), 'blob identical on the host')
 })
 
 test('a peer that is not a writer cannot append', async function (t) {

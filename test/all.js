@@ -1,4 +1,5 @@
 require('./basic.js')
 require('./transcript.js')
 require('./audio.js')
+require('./meta.js')
 require('./multiwriter.js')
