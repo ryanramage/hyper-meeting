@@ -191,6 +191,77 @@ Timestamps are zero-padded so lexicographic order matches numeric order within a
 track. Track ids must not contain `/`. Transcript values are JSON; audio values
 are raw binary bytes.
 
+## Implementing this in a real app
+
+This module is the **store** layer of a three-part architecture. If you're
+wiring it into real meeting software (and eventually a React/Electron UI), it
+helps to keep the parts separate:
+
+| Layer       | Responsibility                                   | Reference |
+| ----------- | ------------------------------------------------ | --------- |
+| **produce** | transcribe + push to the meeting (one per party) | the qvac-examples meeting harness |
+| **store**   | the multiwriter container (this module)          | `hyper-meeting` |
+| **consume** | read + render (TUI today, React/Electron later)  | `hyper-meeting-player-cli` |
+
+`hyper-meeting` is deliberately UI- and transport-agnostic: it owns only the
+autobee. The corestore and swarm are injected, so it runs unchanged under Bare
+or Node, in a worker, or in an Electron main process.
+
+### Roles & data flow
+
+- Every participant runs a `HyperMeeting` over their own corestore and is a
+  **writer**. The creator is the host; it admits the others with `addWriter`
+  (see [the multiwriter note](#multiwriter) — host-driven admission is reliable,
+  optimistic self-add is not).
+- Each writer appends its own `addTranscript` / `addAudio`; the host (or any
+  writer) sets `setMeta`. Every peer converges on the same view.
+- Consumers (a summary service, the player, your UI) open the meeting read-only
+  with `{ key }`, never become writers, and call `transcript()` / `audio()` /
+  `meta()`.
+
+### Reacting to changes (for a UI)
+
+The view updates as data replicates in. There's no public change event yet; a
+consumer calls `await meeting.update()` then re-reads (the CLI polls ~1×/s and
+re-renders). For a UI, run the meeting in a long-lived process (Electron main /
+a worker) and push fresh snapshots to the renderer on a poll or after each
+`update()`. If you want push instead of poll, the underlying autobase already
+runs an apply cycle per change — surfacing a `'change'` event from this class is
+a small, welcome addition.
+
+### Production notes
+
+- **Writer admission**: the example exchanges writer ids via files for a local
+  test. In production, gate `addWriter` behind your own auth/invite flow — the
+  host should only admit keys it trusts.
+- **Audio storage**: audio rides through the oplog and lands in the bee2 view
+  (binary, pointer-referenced — no base64). It is therefore stored twice (writer
+  oplog + indexed view); fine for meeting-scale clips. For large/long audio,
+  push it in **chunks** (start/stop produces several — the key scheme already
+  supports it) and consider a hyperblobs/hyperdrive backing referenced from the
+  view if double-storage matters.
+- **Time model**: `start`/`end` are meeting-absolute ms; `meta.duration` is the
+  meeting length (consumers should derive `max(end)` if it isn't set yet).
+
+### Testing in layers
+
+Test the store **in isolation**, with no swarm and no transcription — use
+in-memory/temp corestores and pipe replication directly (this is exactly what
+`test/helpers` does):
+
+```js
+const a = await create(t)                  // host
+const b = await create(t, { key: a.key })  // guest
+const done = replicate(a, b)               // pipe streams, no Hyperswarm
+await a.addWriter(b.localKey)
+await syncUntil([a, b], async () => b.writable)
+// ... append, then assert both converge with syncUntil + transcript()
+```
+
+This lets you build and verify the data model (multiwriter convergence, key
+ordering, audio round-trip, metadata) before any network, transcription, or UI
+exists. See the produce and consume projects for the higher layers.
+
 ## License
 
 Apache-2.0
